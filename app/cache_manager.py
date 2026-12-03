@@ -468,8 +468,10 @@ def build_cache(base_dir, progress_callback=None):
         G.BUILDING_CACHE = True
         G.SAME_DAY_KEYS = set()
         staging_path = None
+        existing_connection = None
 
         try:
+            existing_connection = connect()
             staging_file = tempfile.NamedTemporaryFile(
                 prefix="photomatic-cache-build-",
                 suffix=".sqlite3",
@@ -488,7 +490,9 @@ def build_cache(base_dir, progress_callback=None):
                     CREATE TABLE photos (
                         path TEXT PRIMARY KEY,
                         same_day INTEGER NOT NULL,
-                        photo_date TEXT
+                        photo_date TEXT,
+                        file_size INTEGER,
+                        file_mtime_ns INTEGER
                     )
                     """
                 )
@@ -502,7 +506,37 @@ def build_cache(base_dir, progress_callback=None):
                         for fn in files:
                             if fn.lower().endswith(extensions):
                                 path = os.path.join(root, fn)
-                                photo_date = get_photo_date(path)
+                                try:
+                                    file_stat = os.stat(path)
+                                except OSError:
+                                    file_stat = None
+
+                                previous = existing_connection.execute(
+                                    """
+                                    SELECT photo_date, file_size, file_mtime_ns
+                                    FROM photos WHERE path = ?
+                                    """,
+                                    (path,),
+                                ).fetchone()
+                                fingerprint_matches = bool(
+                                    previous
+                                    and previous[0] is not None
+                                    and file_stat is not None
+                                    and previous[1] == file_stat.st_size
+                                    and previous[2] == file_stat.st_mtime_ns
+                                )
+                                if fingerprint_matches:
+                                    try:
+                                        photo_date = (
+                                            datetime.date.fromisoformat(previous[0])
+                                            if previous[0]
+                                            else None
+                                        )
+                                    except ValueError:
+                                        photo_date = get_photo_date(path)
+                                else:
+                                    photo_date = get_photo_date(path)
+
                                 same_day = bool(
                                     photo_date
                                     and photo_date.month == today.month
@@ -511,13 +545,21 @@ def build_cache(base_dir, progress_callback=None):
                                 staging_connection.execute(
                                     """
                                     INSERT OR REPLACE INTO photos
-                                        (path, same_day, photo_date)
-                                    VALUES (?, ?, ?)
+                                        (
+                                            path,
+                                            same_day,
+                                            photo_date,
+                                            file_size,
+                                            file_mtime_ns
+                                        )
+                                    VALUES (?, ?, ?, ?, ?)
                                     """,
                                     (
                                         path,
                                         int(same_day),
                                         photo_date.isoformat() if photo_date else "",
+                                        file_stat.st_size if file_stat else None,
+                                        file_stat.st_mtime_ns if file_stat else None,
                                     ),
                                 )
                                 if same_day:
@@ -542,8 +584,11 @@ def build_cache(base_dir, progress_callback=None):
                 connection.execute("DELETE FROM photos")
                 connection.execute(
                     """
-                    INSERT INTO photos (path, same_day, photo_date)
-                    SELECT path, same_day, photo_date FROM staging.photos
+                    INSERT INTO photos
+                        (path, same_day, photo_date, file_size, file_mtime_ns)
+                    SELECT
+                        path, same_day, photo_date, file_size, file_mtime_ns
+                    FROM staging.photos
                     """
                 )
                 connection.execute(
@@ -566,10 +611,14 @@ def build_cache(base_dir, progress_callback=None):
             G.CACHE_DATE = today
         finally:
             try:
-                if staging_path and os.path.exists(staging_path):
-                    os.remove(staging_path)
+                if existing_connection is not None:
+                    existing_connection.close()
             finally:
-                G.BUILDING_CACHE = False
+                try:
+                    if staging_path and os.path.exists(staging_path):
+                        os.remove(staging_path)
+                finally:
+                    G.BUILDING_CACHE = False
 
 
 def pick_file(base_dir, state=None):

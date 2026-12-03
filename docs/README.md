@@ -42,6 +42,10 @@ heartbeat and index status. `/clear_cache` clears the index and client tracking.
 To reset manually, stop Photomatic and delete `photomatic_cache.sqlite3`; the
 service recreates it on startup.
 
+The photo index stores each source file's size and nanosecond modification time.
+Index rebuilds reuse the stored photo date for unchanged files and reread image
+metadata only when a file is new, changed, or has no prior indexed date.
+
 Client IP tracking uses Flask's `request.remote_addr`. When running behind a
 reverse proxy, configure trusted proxy handling if per-device addresses are
 needed; otherwise clients may share the proxy's tracking key.

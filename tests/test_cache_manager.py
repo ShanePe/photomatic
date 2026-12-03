@@ -54,11 +54,16 @@ def test_cache_database_adds_photo_date_to_existing_schema(tmp_path):
             row[1] for row in connection.execute("PRAGMA table_info(photos)")
         }
         photo = connection.execute(
-            "SELECT path, same_day, photo_date FROM photos"
+            """
+            SELECT path, same_day, photo_date, file_size, file_mtime_ns
+            FROM photos
+            """
         ).fetchone()
 
     assert "photo_date" in columns
-    assert photo == ("/photos/existing.jpg", 0, None)
+    assert "file_size" in columns
+    assert "file_mtime_ns" in columns
+    assert photo == ("/photos/existing.jpg", 0, None, None, None)
 
 
 def test_build_cache_populates_sqlite_index(tmp_path, monkeypatch):
@@ -108,6 +113,125 @@ def test_build_cache_populates_sqlite_index(tmp_path, monkeypatch):
     )
     assert cache_manager.get_cached_photo_date(str(same_path)) == today
     assert built_date == today.isoformat()
+
+
+def test_index_reuses_date_for_unchanged_files(tmp_path, monkeypatch):
+    """Unchanged files reuse the indexed date instead of reopening for EXIF."""
+    photos = tmp_path / "photos_reuse"
+    photos.mkdir()
+    photo = photos / "photo.jpg"
+    make_image(str(photo))
+    setup_cache_dirs(tmp_path)
+
+    photo_date = cache_manager.datetime.date(2012, 1, 15)
+    date_reads = []
+
+    def read_photo_date(path):
+        date_reads.append(path)
+        return photo_date
+
+    monkeypatch.setattr(cache_manager, "get_photo_date", read_photo_date)
+    cache_manager.build_cache(str(photos))
+    assert date_reads == [str(photo)]
+
+    date_reads.clear()
+    cache_manager.build_cache(str(photos))
+
+    with open_database() as connection:
+        row = connection.execute(
+            """
+            SELECT photo_date, file_size, file_mtime_ns
+            FROM photos WHERE path = ?
+            """,
+            (str(photo),),
+        ).fetchone()
+
+    assert date_reads == []
+    assert row == (
+        photo_date.isoformat(),
+        os.path.getsize(photo),
+        os.stat(photo).st_mtime_ns,
+    )
+
+
+def test_index_refreshes_date_when_file_changes(tmp_path, monkeypatch):
+    """A changed file's date is read again and its fingerprint is updated."""
+    photos = tmp_path / "photos_changed"
+    photos.mkdir()
+    photo = photos / "photo.jpg"
+    make_image(str(photo))
+    setup_cache_dirs(tmp_path)
+
+    old_date = cache_manager.datetime.date(2012, 1, 15)
+    new_date = cache_manager.datetime.date(2013, 2, 16)
+    monkeypatch.setattr(cache_manager, "get_photo_date", lambda _path: old_date)
+    cache_manager.build_cache(str(photos))
+
+    with open(photo, "ab") as image_file:
+        image_file.write(b"changed")
+
+    date_reads = []
+
+    def read_changed_photo_date(path):
+        date_reads.append(path)
+        return new_date
+
+    monkeypatch.setattr(cache_manager, "get_photo_date", read_changed_photo_date)
+    cache_manager.build_cache(str(photos))
+
+    with open_database() as connection:
+        row = connection.execute(
+            """
+            SELECT photo_date, file_size, file_mtime_ns
+            FROM photos WHERE path = ?
+            """,
+            (str(photo),),
+        ).fetchone()
+
+    assert date_reads == [str(photo)]
+    assert row == (
+        new_date.isoformat(),
+        os.path.getsize(photo),
+        os.stat(photo).st_mtime_ns,
+    )
+
+
+def test_index_includes_new_file(tmp_path, monkeypatch):
+    """New photos are indexed and their date metadata is read during rebuild."""
+    photos = tmp_path / "photos_new"
+    photos.mkdir()
+    existing_photo = photos / "existing.jpg"
+    make_image(str(existing_photo))
+    setup_cache_dirs(tmp_path)
+
+    existing_date = cache_manager.datetime.date(2012, 1, 15)
+    monkeypatch.setattr(
+        cache_manager, "get_photo_date", lambda _path: existing_date
+    )
+    cache_manager.build_cache(str(photos))
+
+    new_photo = photos / "new.jpg"
+    make_image(str(new_photo))
+    new_date = cache_manager.datetime.date(2013, 2, 16)
+    date_reads = []
+
+    def read_new_photo_date(path):
+        date_reads.append(path)
+        return new_date
+
+    monkeypatch.setattr(cache_manager, "get_photo_date", read_new_photo_date)
+    cache_manager.build_cache(str(photos))
+
+    with open_database() as connection:
+        rows = connection.execute(
+            "SELECT path, photo_date FROM photos ORDER BY path"
+        ).fetchall()
+
+    assert date_reads == [str(new_photo)]
+    assert dict(rows) == {
+        str(existing_photo): existing_date.isoformat(),
+        str(new_photo): new_date.isoformat(),
+    }
 
 
 def test_same_day_keys_is_set(tmp_path):

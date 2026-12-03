@@ -32,7 +32,9 @@ def connect():
                 CREATE TABLE IF NOT EXISTS photos (
                     path TEXT PRIMARY KEY,
                     same_day INTEGER NOT NULL,
-                    photo_date TEXT
+                    photo_date TEXT,
+                    file_size INTEGER,
+                    file_mtime_ns INTEGER
                 );
                 CREATE INDEX IF NOT EXISTS photos_by_day_and_path
                     ON photos (same_day, path);
@@ -66,6 +68,12 @@ def connect():
             }
             if "photo_date" not in photo_columns:
                 connection.execute("ALTER TABLE photos ADD COLUMN photo_date TEXT")
+            if "file_size" not in photo_columns:
+                connection.execute("ALTER TABLE photos ADD COLUMN file_size INTEGER")
+            if "file_mtime_ns" not in photo_columns:
+                connection.execute(
+                    "ALTER TABLE photos ADD COLUMN file_mtime_ns INTEGER"
+                )
             _INITIALIZED_PATHS.add(path)
     return connection
 
