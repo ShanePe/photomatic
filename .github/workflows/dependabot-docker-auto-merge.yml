@@ -1,0 +1,37 @@
+name: Dependabot Docker auto-merge
+
+on:
+  workflow_run:
+    workflows: ["Docker Image CI"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  merge:
+    if: github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Merge validated Docker image update
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+
+          pr_number="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/pulls" --jq '.[] | select(.state == "open" and .user.login == "dependabot[bot]") | .number' | head -n 1)"
+          if [[ -z "$pr_number" ]]; then
+            echo "No open Dependabot PR found for the completed image workflow."
+            exit 0
+          fi
+
+          files="$(gh pr view "$pr_number" --repo "$GITHUB_REPOSITORY" --json files --jq '.files[].path')"
+          if ! printf '%s\n' "$files" | grep -Eq '(^|/)Dockerfile([.]|$)'; then
+            echo "The Dependabot PR does not change a Dockerfile."
+            exit 0
+          fi
+
+          gh pr merge "$pr_number" --repo "$GITHUB_REPOSITORY" --squash
