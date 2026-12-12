@@ -116,7 +116,7 @@ jobs:
 
       - name: Build Docker image
         run: |
-          docker build -t ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.CONT }}:${{ steps.bump.outputs.version }} .
+          docker build --pull -t ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.CONT }}:${{ steps.bump.outputs.version }} .
           docker tag ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.CONT }}:${{ steps.bump.outputs.version }} ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.CONT }}:latest
 
       - name: Push Docker image
